@@ -1,0 +1,7 @@
+assets/
+out/
+pack/
+parts/
+final/
+runs/
+*.blend1
