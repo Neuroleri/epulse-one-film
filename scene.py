@@ -1,8 +1,9 @@
-# joshuasol "First Light": 20 s perfume film, built and rendered by Blender (Cycles).
-#   blender -b -P scene.py -- --frames 1-20 --scale 100 --samples 96 --out out --assets assets
-# Units are metres, real sizes, so depth of field behaves like a real macro lens.
+# Epulse One "One basket": a 20 s, 16:9 film, built and rendered by Blender (Cycles).
+#   blender -b -P scene.py -- --frames 1-20 --scale 100 --samples 96 --out out
+# Soft matte 3D in One's palette: paper #f4f4f1, coral #e4643f, groceries amber #d08c07,
+# shop green #45982f, ink #1a1714. Units are metres.
 import bpy, bmesh, math, sys, os, argparse, time
-from mathutils import Vector
+from mathutils import Vector, Matrix
 
 argv = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
 ap = argparse.ArgumentParser()
@@ -10,252 +11,360 @@ ap.add_argument('--frames', default='')
 ap.add_argument('--scale', type=int, default=100)
 ap.add_argument('--samples', type=int, default=96)
 ap.add_argument('--out', default='out')
-ap.add_argument('--assets', default='assets')
 ap.add_argument('--save', default='')
 a = ap.parse_args(argv)
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
 S = bpy.context.scene
-FPS, END = 24, 480
-S.render.fps = FPS
-S.frame_start, S.frame_end = 1, END
-SHOTS = [(1, 96, 'cam1'), (97, 204, 'cam2'), (205, 300, 'cam3'), (301, 480, 'cam4')]
+S.render.fps = 24
+S.frame_start, S.frame_end = 1, 480
+CUT = 397                       # plinth set until 396, the gate from 397
+SHOTS = [(1, CUT - 1, 'cam_set'), (CUT, 480, 'cam_gate')]
 
 # ---------------------------------------------------------------- helpers
-def link(obj):
-    S.collection.objects.link(obj)
-    return obj
+def lin(hexs):
+    h = hexs.lstrip('#'); out = []
+    for i in (0, 2, 4):
+        c = int(h[i:i + 2], 16) / 255
+        out.append(c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4)
+    return (*out, 1.0)
 
-def mesh_obj(name, bm):
-    me = bpy.data.meshes.new(name)
-    bm.to_mesh(me); bm.free()
-    return link(bpy.data.objects.new(name, me))
-
-def box(name, w, d, h, z0, flip=False):
-    bm = bmesh.new()
-    bmesh.ops.create_cube(bm, size=1.0)
-    for v in bm.verts:
-        v.co.x *= w; v.co.y *= d; v.co.z = v.co.z * h + z0 + h / 2
-    if flip:
-        bmesh.ops.reverse_faces(bm, faces=bm.faces)
-    for f in bm.faces: f.smooth = True
-    return mesh_obj(name, bm)
-
-def bevel(obj, width, seg):
-    m = obj.modifiers.new('bevel', 'BEVEL')
-    m.width, m.segments, m.limit_method = width, seg, 'NONE'
-    m.harden_normals = True
-    return m
-
-def principled(name, **kw):
+def clay(name, hexs, rough=0.58, **kw):
     m = bpy.data.materials.new(name); m.use_nodes = True
     b = m.node_tree.nodes['Principled BSDF']
-    for k, v in kw.items():
-        if k in b.inputs: b.inputs[k].default_value = v
+    b.inputs['Base Color'].default_value = lin(hexs)
+    b.inputs['Roughness'].default_value = rough
+    b.inputs['Specular IOR Level'].default_value = 0.35
+    for k, v in kw.items(): b.inputs[k].default_value = v
     return m
 
-def key(owner, path, frame, value, index=-1):
-    if index >= 0:
-        getattr(owner, path)[index] = value
-        owner.keyframe_insert(path, index=index, frame=frame)
-    else:
-        setattr(owner, path, value)
-        owner.keyframe_insert(path, frame=frame)
+def link(o):
+    S.collection.objects.link(o); return o
 
-def empty(name, loc):
+def mesh_obj(name, bm, mat=None, smooth=True):
+    if smooth:
+        for f in bm.faces: f.smooth = True
+    me = bpy.data.meshes.new(name); bm.to_mesh(me); bm.free()
+    o = link(bpy.data.objects.new(name, me))
+    if mat: o.data.materials.append(mat)
+    return o
+
+def bevel(o, w, seg=6):
+    m = o.modifiers.new('bevel', 'BEVEL'); m.width, m.segments, m.limit_method = w, seg, 'NONE'
+    m.harden_normals = True; return o
+
+def subsurf(o, lv=2):
+    m = o.modifiers.new('sub', 'SUBSURF'); m.levels = m.render_levels = lv; return o
+
+def box(name, w, d, h, mat, z0=0.0, bev=0.0, seg=6):
+    bm = bmesh.new(); bmesh.ops.create_cube(bm, size=1)
+    for v in bm.verts: v.co.x *= w; v.co.y *= d; v.co.z = v.co.z * h + z0 + h / 2
+    o = mesh_obj(name, bm, mat, smooth=bev > 0)
+    if bev: bevel(o, bev, seg)
+    return o
+
+def cyl(name, r1, r2, h, mat, z0=0.0, seg=96, bev=0.0):
+    bm = bmesh.new()
+    bmesh.ops.create_cone(bm, cap_ends=True, segments=seg, radius1=r1, radius2=r2, depth=h)
+    for v in bm.verts: v.co.z += z0 + h / 2
+    o = mesh_obj(name, bm, mat)
+    if bev: bevel(o, bev, 4)
+    return o
+
+def sphere(name, r, mat, loc=(0, 0, 0)):
+    bm = bmesh.new(); bmesh.ops.create_uvsphere(bm, u_segments=64, v_segments=40, radius=r)
+    o = mesh_obj(name, bm, mat); o.location = loc; return o
+
+def torus(name, R, r, mat, seg=128, rseg=32):
+    bm = bmesh.new()
+    ring = bmesh.ops.create_circle(bm, segments=rseg, radius=r)['verts']
+    bmesh.ops.rotate(bm, verts=ring, cent=(0, 0, 0), matrix=Matrix.Rotation(math.radians(90), 3, 'X'))
+    bmesh.ops.translate(bm, verts=ring, vec=(R, 0, 0))
+    bmesh.ops.spin(bm, geom=bm.verts[:] + bm.edges[:], cent=(0, 0, 0), axis=(0, 0, 1),
+                   angle=math.tau, steps=seg, use_merge=True)
+    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-6)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    return mesh_obj(name, bm, mat)
+
+def lathe(name, prof, mat, seg=96):
+    bm = bmesh.new()
+    vs = [bm.verts.new((r, 0, z)) for r, z in prof]
+    for i in range(len(vs) - 1): bm.edges.new((vs[i], vs[i + 1]))
+    bmesh.ops.spin(bm, geom=bm.verts[:] + bm.edges[:], cent=(0, 0, 0), axis=(0, 0, 1),
+                   angle=math.tau, steps=seg, use_merge=True)
+    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-6)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    return subsurf(mesh_obj(name, bm, mat), 1)
+
+def empty(name, loc=(0, 0, 0)):
     e = link(bpy.data.objects.new(name, None)); e.location = loc; return e
 
-def aim(obj, target):
-    c = obj.constraints.new('TRACK_TO')
-    c.target, c.track_axis, c.up_axis = target, 'TRACK_NEGATIVE_Z', 'UP_Y'
+def group(name, parts):
+    root = empty(name)
+    for p in parts: p.parent = root
+    return root
 
-# ---------------------------------------------------------------- materials
-GLASS = principled('glass', **{'Base Color': (1, 1, 1, 1), 'Roughness': 0.0, 'IOR': 1.5,
-                               'Transmission Weight': 1.0})
-GOLD = principled('gold', **{'Base Color': (1.0, 0.70, 0.36, 1), 'Metallic': 1.0, 'Roughness': 0.13})
-FOIL = principled('foil', **{'Base Color': (1.0, 0.74, 0.42, 1), 'Metallic': 1.0, 'Roughness': 0.28})
-LIQ = principled('perfume', **{'Base Color': (1.0, 0.62, 0.22, 1), 'Roughness': 0.0, 'IOR': 1.36,
-                               'Transmission Weight': 1.0})
-nt = LIQ.node_tree
-vol = nt.nodes.new('ShaderNodeVolumeAbsorption')
-vol.inputs['Color'].default_value = (1.0, 0.50, 0.12, 1)
-vol.inputs['Density'].default_value = 22.0
-nt.links.new(vol.outputs[0], nt.nodes['Material Output'].inputs['Volume'])
-FLOOR = principled('lacquer', **{'Base Color': (0.006, 0.0055, 0.005, 1), 'Roughness': 0.35,
-                                 'Coat Weight': 1.0, 'Coat Roughness': 0.04})
-SUN = bpy.data.materials.new('sun'); SUN.use_nodes = True
-sn = SUN.node_tree.nodes; sn.remove(sn['Principled BSDF'])
-em = sn.new('ShaderNodeEmission'); em.inputs['Color'].default_value = (1.0, 0.52, 0.18, 1)
-SUN.node_tree.links.new(em.outputs[0], sn['Material Output'].inputs['Surface'])
-SUN_STRENGTH = em.inputs['Strength']
+def aim(o, target):
+    c = o.constraints.new('TRACK_TO'); c.target, c.track_axis, c.up_axis = target, 'TRACK_NEGATIVE_Z', 'UP_Y'
 
-# ---------------------------------------------------------------- the bottle
-W, D, H = 0.068, 0.040, 0.082        # body
-T, BASE, TOP = 0.0085, 0.020, 0.012   # wall, base and shoulder thickness
-LIFT = 0.0002                          # off the floor, no shared faces
-outer = box('glass_outer', W, D, H, LIFT); bevel(outer, 0.0065, 12); outer.data.materials.append(GLASS)
-cav_h = H - BASE - TOP
-inner = box('glass_inner', W - 2 * T, D - 2 * T, cav_h, LIFT + BASE, flip=True)
-bevel(inner, 0.0038, 10); inner.data.materials.append(GLASS)
-fill = cav_h * 0.86
-liquid = box('perfume', W - 2 * T - 0.0006, D - 2 * T - 0.0006, fill, LIFT + BASE + 0.0003)
-bevel(liquid, 0.0035, 10); liquid.data.materials.append(LIQ)
+def key(o, path, f, v):
+    setattr(o, path, v); o.keyframe_insert(path, frame=f)
 
-def cylinder(name, r, h, z0, mat, seg=96):
+def all_objects(root):
+    return [root] + [c for c in root.children_recursive]
+
+# ---------------------------------------------------------------- palette
+PAPER   = clay('paper', '#efede8', 0.9)
+PLINTH  = clay('plinth', '#f8f6f2', 0.75)
+CORAL   = clay('coral', '#e4643f', 0.5)
+CORAL_D = clay('coral_deep', '#c9532f', 0.55)
+WHITE   = clay('white', '#fbf8f3', 0.55)
+CREAM   = clay('sack', '#eee2c9', 0.8)
+AMBER   = clay('amber', '#d08c07', 0.5)
+OIL     = clay('oil', '#ecb23f', 0.28)
+SAGE    = clay('green', '#45982f', 0.5)
+INK     = clay('ink', '#2a2420', 0.45)
+GROUND  = clay('ground', '#e3ddd3', 0.9)
+WALL    = clay('wall', '#f1ece4', 0.85)
+LED = bpy.data.materials.new('led'); LED.use_nodes = True
+lb = LED.node_tree.nodes['Principled BSDF']
+lb.inputs['Base Color'].default_value = (1, 1, 1, 1)
+lb.inputs['Emission Color'].default_value = (1, 1, 1, 1); lb.inputs['Emission Strength'].default_value = 3.0
+
+# ---------------------------------------------------------------- studio: paper cyclorama
+def cyclorama():
+    prof = [(-3.0, 0.0), (0.9, 0.0)]
+    R = 0.55
+    for i in range(1, 17):
+        t = math.radians(90 * i / 16)
+        prof.append((0.9 + R * math.sin(t), R - R * math.cos(t)))
+    prof.append((0.9 + R, 3.0))
     bm = bmesh.new()
-    bmesh.ops.create_cone(bm, cap_ends=True, segments=seg, radius1=r, radius2=r, depth=h)
-    for v in bm.verts: v.co.z += z0 + h / 2
-    for f in bm.faces: f.smooth = True
-    o = mesh_obj(name, bm); bevel(o, 0.0006, 4); o.data.materials.append(mat); return o
+    rows = [[bm.verts.new((x, y, z)) for (y, z) in prof] for x in (-4.0, 4.0)]
+    for i in range(len(prof) - 1):
+        bm.faces.new((rows[0][i], rows[0][i + 1], rows[1][i + 1], rows[1][i]))
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    for f in bm.faces:
+        if f.normal.z < -0.5 or f.normal.y > 0.5: f.normal_flip()
+    return mesh_obj('cyclorama', bm, PAPER)
+cyclorama()
 
-TOPZ = LIFT + H
-cylinder('neck', 0.0085, 0.006, TOPZ - 0.0005, GLASS)
-cylinder('collar', 0.0125, 0.0075, TOPZ + 0.0055, GOLD)
-CAP_R = 0.0185
-CAP_Z = TOPZ + 0.013 + CAP_R * 0.92
-bm = bmesh.new(); bmesh.ops.create_uvsphere(bm, u_segments=96, v_segments=64, radius=CAP_R)
-for f in bm.faces: f.smooth = True
-cap = mesh_obj('cap', bm); cap.location = (0, 0, CAP_Z); cap.data.materials.append(GOLD)
+# ---------------------------------------------------------------- SET 1: the plinth and the ring
+PZ = 0.035
+plinth = cyl('plinth', 0.34, 0.34, PZ, PLINTH, bev=0.008)
+RING_R, TUBE = 0.27, 0.011
+cu = bpy.data.curves.new('ring', 'CURVE'); cu.dimensions = '3D'
+sp = cu.splines.new('NURBS'); n = 64
+sp.points.add(n - 1)
+for i in range(n):
+    t = math.tau * i / n
+    sp.points[i].co = (RING_R * math.cos(t), RING_R * math.sin(t), 0, 1)
+sp.use_cyclic_u = True; sp.use_endpoint_u = False; sp.order_u = 4; sp.resolution_u = 6
+cu.bevel_depth, cu.bevel_resolution, cu.use_fill_caps = TUBE, 10, True
+cu.bevel_factor_mapping_end = 'SPLINE'
+ring = link(bpy.data.objects.new('ring', cu)); ring.data.materials.append(CORAL)
+ring.location = (0, 0, PZ + TUBE)
+ring.rotation_euler = (0, 0, math.radians(-25))     # where the draw starts and the bead rests
+bead = sphere('bead', 0.024, CORAL)
+fp = bead.constraints.new('FOLLOW_PATH'); fp.target = ring; fp.use_fixed_location = True
+for f, v in [(1, 0.0), (6, 0.0), (46, 1.0)]:
+    key(cu, 'bevel_factor_end', f, v); fp.offset_factor = v; fp.keyframe_insert('offset_factor', frame=f)
+# second lap of the bead while the bag leaves (on the way); 1.0 and 0.0 are the same point
+for f, v in [(380, 1.0), (381, 0.0), (396, 1.0)]:
+    fp.offset_factor = v; fp.keyframe_insert('offset_factor', frame=f)
 
-# gold-foil print on the front face
-font_path = os.path.join(a.assets, 'font.ttf')
-font = bpy.data.fonts.load(font_path) if os.path.exists(font_path) else None
-def foil_text(body, size, spacing, z):
-    cu = bpy.data.curves.new(body, 'FONT'); cu.body = body
-    if font: cu.font = font
-    cu.size, cu.space_character, cu.align_x, cu.align_y = size, spacing, 'CENTER', 'CENTER'
-    cu.extrude = 0.00008
-    o = link(bpy.data.objects.new(body, cu))
-    o.rotation_euler = (math.radians(90), 0, 0)
-    o.location = (0, -D / 2 - 0.00012, LIFT + z)
-    o.data.materials.append(FOIL); return o
-foil_text('JOSHUASOL', 0.0062, 1.55, 0.050)
-foil_text('EAU DE PARFUM', 0.0023, 2.1, 0.0425)
+# --- the things in one basket (each is built at the origin and moved by its root)
+def food_bowl():
+    body = cyl('bowl', 0.052, 0.068, 0.052, WHITE, bev=0.003)
+    lid = cyl('lid', 0.071, 0.071, 0.011, CORAL, z0=0.051, bev=0.004)
+    knob = cyl('knob', 0.016, 0.014, 0.008, CORAL_D, z0=0.061, bev=0.003)
+    return group('food', [body, lid, knob])
 
-# ---------------------------------------------------------------- set
-bm = bmesh.new(); bmesh.ops.create_grid(bm, x_segments=1, y_segments=1, size=3.0)
-floor = mesh_obj('floor', bm); floor.location = (0, -1.2, 0); floor.data.materials.append(FLOOR)
-bm = bmesh.new(); bmesh.ops.create_circle(bm, cap_ends=True, segments=128, radius=0.30)
-sun = mesh_obj('sun', bm); sun.rotation_euler = (math.radians(90), 0, 0)
-sun.data.materials.append(SUN)
-sun.visible_shadow = False
+def rice_sack():
+    s = subsurf(box('sack', 0.12, 0.08, 0.15, CREAM, bev=0.03, seg=3), 2)
+    band = subsurf(box('sack_band', 0.124, 0.084, 0.04, AMBER, z0=0.06, bev=0.012, seg=3), 1)
+    tie = cyl('sack_tie', 0.02, 0.012, 0.025, AMBER, z0=0.146, bev=0.004)
+    return group('rice', [s, band, tie])
 
-# world: studio HDRI for reflections only, the camera sees black
+def oil_bottle():
+    body = lathe('oil', [(0, 0), (0.030, 0), (0.033, 0.006), (0.033, 0.098), (0.028, 0.118),
+                         (0.013, 0.133), (0.012, 0.146), (0, 0.146)], OIL)
+    label = cyl('oil_label', 0.0336, 0.0336, 0.042, CREAM, z0=0.03, bev=0.001)
+    cap = cyl('oil_cap', 0.0145, 0.0145, 0.018, INK, z0=0.142, bev=0.003)
+    return group('oil', [body, label, cap])
+
+def power_bank():
+    b = box('powerbank', 0.074, 0.14, 0.019, SAGE, bev=0.008, seg=6)
+    dots = [sphere('led%d' % i, 0.0017, LED, (-0.012 + 0.008 * i, -0.058, 0.019)) for i in range(4)]
+    return group('powerbank_g', [b] + dots)
+
+items = {
+    'food': (food_bowl(), (-0.17, -0.04), 0.0, 48),
+    'rice': (rice_sack(), (0.03, 0.15), 12.0, 150),
+    'oil':  (oil_bottle(), (0.17, -0.02), 0.0, 176),
+    'bank': (power_bank(), (-0.02, -0.17), 108.0, 250),
+}
+
+def drop(root, f0, xy, rz, z_rest=PZ, height=0.62, fall=12, bounce=0.016):
+    """Gravity fall, one small bounce, settle. Keys every frame, linear between."""
+    z0 = z_rest + height
+    for t in range(0, fall + 1):
+        key(root, 'location', f0 + t, (xy[0], xy[1], z0 - height * (t / fall) ** 2))
+    up = 5
+    for t in range(1, 2 * up + 1):
+        k = t / (2 * up)
+        key(root, 'location', f0 + fall + t, (xy[0], xy[1], z_rest + bounce * 4 * k * (1 - k)))
+    key(root, 'rotation_euler', f0, (0, 0, math.radians(rz - 14)))
+    key(root, 'rotation_euler', f0 + fall + 2 * up, (0, 0, math.radians(rz)))
+
+for name, (root, xy, rz, f0) in items.items():
+    drop(root, f0, xy, rz)
+
+# --- the bag lands in the middle, everything hops in, the bag leaves
+def paper_bag():
+    bm = bmesh.new(); bmesh.ops.create_cube(bm, size=1)
+    for v in bm.verts: v.co.x *= 0.19; v.co.y *= 0.11; v.co.z = v.co.z * 0.22 + 0.11
+    top = [f for f in bm.faces if f.normal.z > 0.5]
+    bmesh.ops.delete(bm, geom=top, context='FACES')
+    o = mesh_obj('bag', bm, CORAL, smooth=False)
+    so = o.modifiers.new('wall', 'SOLIDIFY'); so.thickness = 0.004; so.offset = -1
+    bevel(o, 0.002, 2)
+    parts = [o]
+    for side in (-1, 1):
+        hc = bpy.data.curves.new('handle', 'CURVE'); hc.dimensions = '3D'
+        s2 = hc.splines.new('BEZIER'); s2.bezier_points.add(1)
+        y = side * 0.05
+        p0, p1 = s2.bezier_points
+        p0.co, p0.handle_left, p0.handle_right = (-0.045, y, 0.21), (-0.045, y, 0.17), (-0.045, y, 0.30)
+        p1.co, p1.handle_left, p1.handle_right = (0.045, y, 0.21), (0.045, y, 0.30), (0.045, y, 0.17)
+        hc.bevel_depth, hc.bevel_resolution = 0.0035, 6
+        h = link(bpy.data.objects.new('handle', hc)); h.data.materials.append(INK); parts.append(h)
+    # the Epulse mark printed on the front: ring and bead in paper white
+    mk = torus('bag_ring', 0.03, 0.0042, WHITE); mk.rotation_euler = (math.radians(90), 0, 0)
+    mk.location = (0, -0.0575, 0.12)
+    mb = sphere('bag_bead', 0.0085, WHITE, (0.03 * math.cos(math.radians(-25)), -0.0585,
+                                            0.12 + 0.03 * math.sin(math.radians(-25))))
+    parts += [mk, mb]
+    return group('bag_g', parts)
+
+BAG = paper_bag()
+BAG_TOP = PZ + 0.22
+drop(BAG, 310, (0, 0.0), 0.0, height=0.7)
+
+def hop(root, f0, start, rz, n=14, apex=0.16):
+    """Arc from where it sits into the bag mouth, then gone (inside the bag)."""
+    sx, sy = start
+    for t in range(0, n + 1):
+        k = t / n
+        x, y = sx * (1 - k), sy * (1 - k) * 1.0 + 0.0 * k
+        z = PZ * (1 - k) + (BAG_TOP - 0.06) * k + apex * 4 * k * (1 - k)
+        key(root, 'location', f0 + t, (x, y, z))
+        s = 1 - 0.3 * k
+        key(root, 'scale', f0 + t, (s, s, s))
+    key(root, 'rotation_euler', f0 + n, (0, 0, math.radians(rz + 40)))
+    for o in all_objects(root):
+        key(o, 'hide_render', f0 + n, False); key(o, 'hide_render', f0 + n + 1, True)
+
+for i, (name, (root, xy, rz, _)) in enumerate(items.items()):
+    key(root, 'scale', 334, (1, 1, 1))
+    hop(root, 336 + 9 * i, xy, rz)
+
+# bag lifts and leaves the frame upward
+for f, z in [(382, PZ), (385, PZ + 0.02), (396, PZ + 0.9)]:
+    key(BAG, 'location', f, (0, 0, z))
+
+SET1 = [plinth, ring, bead] + all_objects(BAG) + sum((all_objects(r) for r, *_ in items.values()), [])
+
+# ---------------------------------------------------------------- SET 2: the gate (delivered)
+def gate_set():
+    parts = []
+    parts.append(box('apron', 1.6, 0.9, 0.012, GROUND, z0=0.0, bev=0.004))
+    for side in (-1, 1):
+        parts.append(box('wall', 0.55, 0.07, 0.46, WALL, z0=0.0, bev=0.006))
+        parts[-1].location = (side * 0.495, 0.32, 0.012)
+        parts.append(box('pillar', 0.06, 0.09, 0.5, WALL, z0=0.0, bev=0.006))
+        parts[-1].location = (side * 0.21, 0.32, 0.012)
+    for side in (-1, 1):
+        leaf_x = side * 0.091
+        parts.append(box('leaf', 0.176, 0.018, 0.27, INK, z0=0.012, bev=0.003))
+        parts[-1].location = (leaf_x, 0.32, 0)
+        parts.append(box('rail', 0.176, 0.022, 0.012, INK, z0=0.368, bev=0.002))
+        parts[-1].location = (leaf_x, 0.32, 0)
+        for b in range(7):
+            bx = leaf_x - 0.075 + b * 0.025
+            parts.append(cyl('bar', 0.0035, 0.0035, 0.09, INK, z0=0.282, seg=16))
+            parts[-1].location = (bx, 0.32, 0)
+    parts.append(box('handle', 0.008, 0.02, 0.05, CORAL, z0=0.14, bev=0.002))
+    parts[-1].location = (0.012, 0.305, 0)
+    return parts
+
+SET2 = gate_set()
+
+def visible(objs, on_from, on_to):
+    for o in objs:
+        key(o, 'hide_render', 1, not (on_from <= 1 <= on_to))
+        if on_from > 1: key(o, 'hide_render', on_from - 1, True); key(o, 'hide_render', on_from, False)
+        if on_to < 480: key(o, 'hide_render', on_to, False); key(o, 'hide_render', on_to + 1, True)
+
+visible([plinth, ring, bead], 1, CUT - 1)
+visible(SET2, CUT, 480)
+
+# the bag arrives at the gate after the cut
+for f, z in [(CUT, PZ + 0.9)]:
+    key(BAG, 'location', f, (0.0, 0.0, z))
+drop(BAG, CUT + 6, (-0.02, 0.06), -8.0, z_rest=0.012, height=0.7)
+
+# ---------------------------------------------------------------- light and world
 wd = bpy.data.worlds.new('world'); S.world = wd; wd.use_nodes = True
-wn = wd.node_tree.nodes; wl = wd.node_tree.links
-bg = wn['Background']; bg.inputs['Strength'].default_value = 0.18
-hdr = os.path.join(a.assets, 'studio.hdr')
-if os.path.exists(hdr):
-    env = wn.new('ShaderNodeTexEnvironment'); env.image = bpy.data.images.load(hdr)
-    wl.new(env.outputs[0], bg.inputs['Color'])
-lp = wn.new('ShaderNodeLightPath'); black = wn.new('ShaderNodeBackground')
-black.inputs['Color'].default_value = (0, 0, 0, 1)
-mix = wn.new('ShaderNodeMixShader')
-wl.new(lp.outputs['Is Camera Ray'], mix.inputs[0])
-wl.new(bg.outputs[0], mix.inputs[1]); wl.new(black.outputs[0], mix.inputs[2])
-wl.new(mix.outputs[0], wn['World Output'].inputs['Surface'])
+wd.node_tree.nodes['Background'].inputs['Color'].default_value = lin('#f3efe9')
+wd.node_tree.nodes['Background'].inputs['Strength'].default_value = 0.35
 
-# ---------------------------------------------------------------- lights
-CENTER = empty('t_bottle', (0, 0, LIFT + 0.045))
-def area(name, sx, sy, loc, color, target=CENTER):
-    l = bpy.data.lights.new(name, 'AREA'); l.shape = 'RECTANGLE'; l.size, l.size_y = sx, sy
-    l.color = color; l.energy = 0
-    o = link(bpy.data.objects.new(name, l)); o.location = loc; aim(o, target); return o
-WARM = (1.0, 0.80, 0.60)
-strip = area('strip', 0.9, 0.006, (0.20, 0.25, 0.02), (1.0, 0.86, 0.70))
-keyl = area('key', 0.35, 0.35, (-0.35, -0.30, 0.25), WARM)
-back = area('back', 0.22, 0.22, (0.0, 0.30, 0.05), (1.0, 0.72, 0.45))
-rim_l = area('rim_l', 0.03, 0.5, (-0.22, 0.12, 0.06), (1.0, 0.92, 0.84))
-rim_r = area('rim_r', 0.03, 0.5, (0.22, 0.12, 0.06), (1.0, 0.92, 0.84))
-topl = area('top', 0.2, 0.2, (0.0, 0.02, 0.45), (1.0, 0.95, 0.9))
-
-def energy(o, pairs):
-    for f, v in pairs: key(o.data, 'energy', f, v)
-
-energy(strip,  [(1, 0), (34, 70), (96, 70), (97, 0), (204, 0), (205, 45), (300, 45), (301, 0)])
-energy(keyl,   [(1, 0), (60, 3), (96, 4), (97, 5), (204, 6), (205, 6), (300, 8), (301, 0), (380, 2), (480, 4)])
-energy(back,   [(1, 0), (96, 8), (97, 30), (204, 38), (205, 6), (300, 6), (301, 4), (480, 14)])
-energy(rim_l,  [(1, 0), (50, 14), (96, 18), (97, 18), (480, 18)])
-energy(rim_r,  [(1, 0), (50, 14), (96, 18), (97, 18), (480, 18)])
-energy(topl,   [(1, 0), (96, 2), (97, 3), (204, 3), (205, 7), (300, 7), (301, 3), (480, 4)])
-# shot 1: the dawn line climbs the glass; shot 3: it sweeps across the cap
-for f, loc in [(1, (0.20, 0.25, 0.0)), (96, (0.20, 0.25, 0.22)),
-               (205, (-0.25, 0.05, 0.30)), (300, (0.25, 0.05, 0.30))]:
-    key(strip, 'location', f, loc)
-
-# shot 4: the sun rises behind the horizon and brightens
-for f, z, s in [(300, -0.34, 0.0), (301, -0.34, 0.0), (330, -0.30, 2.0), (430, 0.035, 26.0), (480, 0.045, 30.0)]:
-    key(sun, 'location', f, (0, 2.3, z))
-    SUN_STRENGTH.default_value = s; SUN_STRENGTH.keyframe_insert('default_value', frame=f)
+def area(name, size, loc, energy, color=(1, 1, 1), target=None):
+    l = bpy.data.lights.new(name, 'AREA'); l.shape = 'SQUARE'; l.size = size; l.energy = energy
+    l.color = color
+    o = link(bpy.data.objects.new(name, l)); o.location = loc
+    aim(o, target or CENTER); return o
+CENTER = empty('t_center', (0, 0, 0.08))
+area('key', 1.1, (-0.85, -0.65, 1.15), 210, (1.0, 0.95, 0.88))
+area('fill', 1.4, (1.0, -0.55, 0.45), 45, (0.96, 0.97, 1.0))
+area('rim', 0.7, (0.25, 0.95, 0.75), 70, (1.0, 0.93, 0.86))
 
 # ---------------------------------------------------------------- cameras
 def camera(name, lens, fstop, focus):
-    cd = bpy.data.cameras.new(name); cd.lens = lens; cd.sensor_width = 36
-    cd.dof.use_dof = True; cd.dof.focus_object = focus; cd.dof.aperture_fstop = fstop
-    cd.dof.aperture_blades = 9
+    cd = bpy.data.cameras.new(name); cd.lens, cd.sensor_width = lens, 36
+    cd.dof.use_dof, cd.dof.focus_object, cd.dof.aperture_fstop = True, focus, fstop
     return link(bpy.data.objects.new(name, cd))
 
-# 1: macro on the shoulder and collar
-t1 = empty('t1', (0.022, -0.012, TOPZ + 0.002))
-c1 = camera('cam1', 100, 2.2, t1); aim(c1, t1)
-key(c1, 'location', 1, (0.080, -0.165, TOPZ + 0.030)); key(c1, 'location', 96, (0.060, -0.135, TOPZ + 0.020))
-key(t1, 'location', 1, (0.024, -0.010, TOPZ + 0.000)); key(t1, 'location', 96, (0.016, -0.012, TOPZ + 0.004))
-# 2: slow track at liquid height across the gold-foil print
-f2 = empty('f2', (0, -D / 2, LIFT + 0.048)); t2 = empty('t2', (0, 0, LIFT + 0.046))
-c2 = camera('cam2', 85, 2.8, f2); aim(c2, t2)
-key(c2, 'location', 97, (-0.085, -0.175, LIFT + 0.040)); key(c2, 'location', 204, (0.070, -0.170, LIFT + 0.052))
-key(t2, 'location', 97, (-0.018, 0, LIFT + 0.045)); key(t2, 'location', 204, (0.014, 0, LIFT + 0.048))
-key(f2, 'location', 97, (-0.016, -D / 2, LIFT + 0.048)); key(f2, 'location', 204, (0.012, -D / 2, LIFT + 0.048))
-# 3: orbit around the gold sphere
-t3 = empty('t3', (0, 0, CAP_Z - 0.002))
-c3 = camera('cam3', 100, 2.0, t3); aim(c3, t3)
-for i, f in enumerate(range(205, 301, 8)):
-    ang = math.radians(-125 + 55 * (f - 205) / 95)
-    key(c3, 'location', f, (0.13 * math.cos(ang), 0.13 * math.sin(ang), CAP_Z + 0.022))
-# 4: hero, slow push in while the sun rises
-f4 = empty('f4', (0, -D / 2, LIFT + 0.05)); t4 = empty('t4', (0, 0, LIFT + 0.060))
-c4 = camera('cam4', 60, 4.0, f4); aim(c4, t4)
-key(c4, 'location', 301, (0, -0.70, LIFT + 0.052)); key(c4, 'location', 480, (0, -0.58, LIFT + 0.050))
+t_set = empty('t_set', (0, 0, 0.1))
+cam = camera('cam_set', 40, 5.6, t_set); aim(cam, t_set)
+for f in range(1, CUT, 6):
+    k = (f - 1) / (CUT - 2)
+    ang = math.radians(-112 + 40 * (k * k * (3 - 2 * k)))
+    r, h = 1.08 - 0.12 * k, 0.50 - 0.06 * k
+    key(cam, 'location', f, (r * math.cos(ang), r * math.sin(ang), h))
+t_gate = empty('t_gate', (0, 0.12, 0.12))
+camg = camera('cam_gate', 40, 5.6, t_gate); aim(camg, t_gate)
+key(camg, 'location', CUT, (0.42, -0.98, 0.22)); key(camg, 'location', 480, (0.30, -0.86, 0.20))
 
-for fc_owner in [o for o in bpy.data.objects if o.animation_data] + [l for l in bpy.data.lights]:
-    ad = fc_owner.animation_data
-    if not ad or not ad.action: continue
-    for fc in ad.action.fcurves:
-        for kp in fc.keyframe_points: kp.interpolation = 'BEZIER'
-
-for f0, f1, cam in SHOTS:
-    m = S.timeline_markers.new(cam, frame=f0); m.camera = bpy.data.objects[cam]
-S.camera = bpy.data.objects['cam1']
+for f0, f1, c in SHOTS:
+    S.timeline_markers.new(c, frame=f0).camera = bpy.data.objects[c]
 
 # ---------------------------------------------------------------- render settings
 R = S.render
 R.engine = 'CYCLES'
 R.resolution_x, R.resolution_y, R.resolution_percentage = 1920, 1080, a.scale
-R.use_motion_blur = True; R.motion_blur_shutter = 0.35
+R.use_motion_blur = True; R.motion_blur_shutter = 0.5
 R.image_settings.file_format = 'PNG'; R.image_settings.color_mode = 'RGB'
 C = S.cycles
-C.device = 'CPU'; C.samples = a.samples; C.use_adaptive_sampling = True; C.adaptive_threshold = 0.015
+C.device = 'CPU'; C.samples = a.samples; C.use_adaptive_sampling = True; C.adaptive_threshold = 0.02
 C.use_denoising = True; C.denoiser = 'OPENIMAGEDENOISE'
-C.max_bounces = 16; C.transmission_bounces = 16; C.glossy_bounces = 8; C.diffuse_bounces = 3
-C.volume_bounces = 2; C.transparent_max_bounces = 8
-C.caustics_reflective = False; C.caustics_refractive = False
-C.sample_clamp_indirect = 8.0; C.blur_glossy = 0.5
-S.view_settings.view_transform = 'AgX'
-try: S.view_settings.look = 'AgX - Medium High Contrast'
-except Exception: pass
+C.max_bounces = 8; C.diffuse_bounces = 4; C.glossy_bounces = 3; C.transmission_bounces = 2
+C.caustics_reflective = C.caustics_refractive = False
+S.view_settings.view_transform = 'Standard'
+S.view_settings.exposure = 0.0
 
-# soft bloom so the sun and gold highlights breathe like a lens, no more
-S.use_nodes = True
-cn = S.node_tree.nodes; cl = S.node_tree.links
-rl, comp = cn['Render Layers'], cn['Composite']
-g = cn.new('CompositorNodeGlare'); g.glare_type = 'FOG_GLOW'; g.quality = 'HIGH'
-g.mix, g.threshold, g.size = -0.82, 1.2, 8
-cl.new(rl.outputs['Image'], g.inputs['Image']); cl.new(g.outputs['Image'], comp.inputs['Image'])
+if a.save: bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath(a.save))
 
-if a.save:
-    bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath(a.save))
-
-# ---------------------------------------------------------------- render
 def frames(spec):
     out = []
     for part in spec.split(','):
@@ -265,14 +374,11 @@ def frames(spec):
         else: out.append(int(part))
     return out
 
-def cam_for(f):
-    for f0, f1, cam in SHOTS:
-        if f0 <= f <= f1: return bpy.data.objects[cam]
-
 os.makedirs(a.out, exist_ok=True)
 for f in frames(a.frames):
     t = time.time()
-    S.frame_set(f); S.camera = cam_for(f)
+    S.frame_set(f)
+    S.camera = bpy.data.objects['cam_set' if f < CUT else 'cam_gate']
     R.filepath = os.path.join(os.path.abspath(a.out), 'f%04d.png' % f)
     bpy.ops.render.render(write_still=True)
     print('RENDERED frame %d in %.1f s' % (f, time.time() - t), flush=True)

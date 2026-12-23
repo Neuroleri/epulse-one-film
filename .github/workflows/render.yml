@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:     { description: "stills or film", default: "stills" }
-      frames:   { description: "stills: comma list of frames", default: "40,90,130,190,240,290,340,400,460" }
+      frames:   { description: "stills: comma list of frames", default: "24,80,200,280,330,350,388,430" }
       samples:  { description: "Cycles samples", default: "96" }
       chunk:    { description: "film: frames per job", default: "20" }
 
@@ -36,8 +36,6 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
         with: { path: blender, key: "blender-${{ env.BLENDER }}" }
-      - uses: actions/cache@v4
-        with: { path: assets, key: "assets-v1" }
       - name: tools
         run: |
           sudo apt-get update -qq
@@ -46,11 +44,10 @@ jobs:
             curl -fsSL -o b.tar.xz "https://download.blender.org/release/Blender4.2/blender-${BLENDER}-linux-x64.tar.xz"
             mkdir -p blender && tar -xf b.tar.xz -C blender --strip-components=1 && rm b.tar.xz
           fi
-          bash fetch.sh
           nproc
       - name: render ${{ matrix.spec }}
         run: |
-          blender/blender -b -noaudio -P scene.py -- --frames "${{ matrix.spec }}" --samples "${{ inputs.samples }}" --out out --assets assets 2>&1 | grep -E "RENDERED|Error|error|Traceback|line " || true
+          blender/blender -b -noaudio -P scene.py -- --frames "${{ matrix.spec }}" --samples "${{ inputs.samples }}" --out out 2>&1 | grep -E "RENDERED|Error|error|Traceback|line " || true
           ls out | head -50
           test -n "$(ls out)"
       - name: pack
@@ -76,13 +73,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/cache@v4
-        with: { path: assets, key: "assets-v1" }
       - name: tools
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
-          python3 -m pip install -q pillow
-          WITH_MUSIC=1 bash fetch.sh
+          bash fetch.sh
       - uses: actions/download-artifact@v4
         with: { path: parts, pattern: "part-*", merge-multiple: true }
       - run: bash finish.sh parts assets final
