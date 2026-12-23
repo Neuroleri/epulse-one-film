@@ -1,11 +1,17 @@
 name: render
+# Output goes to branches, not artifacts (the account's artifact storage quota keeps filling):
+#   each render job pushes out/<run>/<job>; the finish job joins them, pushes final/<run>
+#   and deletes the out/<run>/* branches.
 on:
   workflow_dispatch:
     inputs:
       mode:     { description: "stills or film", default: "stills" }
       frames:   { description: "stills: comma list of frames", default: "24,80,200,280,330,350,388,430" }
-      samples:  { description: "Cycles samples", default: "96" }
-      chunk:    { description: "film: frames per job", default: "20" }
+      samples:  { description: "Cycles samples", default: "32" }
+      chunk:    { description: "film: frames per job", default: "24" }
+
+permissions:
+  contents: write
 
 env:
   BLENDER: "4.2.3"
@@ -61,11 +67,15 @@ jobs:
             for f in out/*.png; do ffmpeg -y -loglevel error -i "$f" -q:v 2 "pack/$(basename "${f%.png}").jpg"; done
           fi
           ls -la pack
-      - uses: actions/upload-artifact@v4
-        with:
-          name: part-${{ strategy.job-index }}
-          path: pack
-          retention-days: 2
+      - name: push to branch
+        run: |
+          B="out/${{ github.run_id }}/${{ strategy.job-index }}"
+          cd pack && git init -q && git add -A
+          git -c user.name=render -c user.email=render@users.noreply.github.com commit -qm "$B"
+          for i in 1 2 3 4 5; do
+            git push -q "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" HEAD:refs/heads/$B && break
+            sleep $((i * 5))
+          done
 
   finish:
     needs: render
@@ -77,11 +87,20 @@ jobs:
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
           bash fetch.sh
-      - uses: actions/download-artifact@v4
-        with: { path: parts, pattern: "part-*", merge-multiple: true }
+      - name: gather segments
+        run: |
+          mkdir -p parts
+          for ref in $(git ls-remote origin "refs/heads/out/${{ github.run_id }}/*" | awk '{print $2}'); do
+            git fetch -q --depth 1 origin "$ref" && git archive FETCH_HEAD | tar -x -C parts
+          done
+          ls -la parts
       - run: bash finish.sh parts assets final
-      - uses: actions/upload-artifact@v4
-        with:
-          name: final
-          path: final
-          retention-days: 7
+      - name: push final, clean up
+        run: |
+          R="https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          (cd final && git init -q && git add -A && \
+           git -c user.name=render -c user.email=render@users.noreply.github.com commit -qm final && \
+           git push -q "$R" HEAD:refs/heads/final/${{ github.run_id }})
+          for ref in $(git ls-remote origin "refs/heads/out/${{ github.run_id }}/*" | awk '{print $2}'); do
+            git push -q "$R" --delete "${ref#refs/heads/}" || true
+          done

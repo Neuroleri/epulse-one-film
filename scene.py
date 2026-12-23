@@ -9,7 +9,7 @@ argv = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
 ap = argparse.ArgumentParser()
 ap.add_argument('--frames', default='')
 ap.add_argument('--scale', type=int, default=100)
-ap.add_argument('--samples', type=int, default=96)
+ap.add_argument('--samples', type=int, default=32)
 ap.add_argument('--out', default='out')
 ap.add_argument('--save', default='')
 a = ap.parse_args(argv)
@@ -358,7 +358,8 @@ R.image_settings.file_format = 'PNG'; R.image_settings.color_mode = 'RGB'
 C = S.cycles
 C.device = 'CPU'; C.samples = a.samples; C.use_adaptive_sampling = True; C.adaptive_threshold = 0.02
 C.use_denoising = True; C.denoiser = 'OPENIMAGEDENOISE'
-C.max_bounces = 8; C.diffuse_bounces = 4; C.glossy_bounces = 3; C.transmission_bounces = 2
+C.max_bounces = 6; C.diffuse_bounces = 3; C.glossy_bounces = 2; C.transmission_bounces = 2
+C.denoising_input_passes = 'RGB_ALBEDO_NORMAL'; C.denoising_prefilter = 'ACCURATE'
 C.caustics_reflective = C.caustics_refractive = False
 S.view_settings.view_transform = 'Standard'
 S.view_settings.exposure = 0.0
