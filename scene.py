@@ -292,11 +292,11 @@ SET1 = [plinth, ring, bead] + all_objects(BAG) + sum((all_objects(r) for r, *_ i
 # ---------------------------------------------------------------- SET 2: the gate (delivered)
 def gate_set():
     parts = []
-    parts.append(box('apron', 1.6, 0.9, 0.012, GROUND, z0=0.0, bev=0.004))
+    parts.append(box('apron', 3.6, 2.8, 0.012, GROUND, z0=0.0, bev=0.004))
     for side in (-1, 1):
-        parts.append(box('wall', 0.55, 0.07, 0.46, WALL, z0=0.0, bev=0.006))
-        parts[-1].location = (side * 0.495, 0.32, 0.012)
-        parts.append(box('pillar', 0.06, 0.09, 0.5, WALL, z0=0.0, bev=0.006))
+        parts.append(box('wall', 1.4, 0.07, 0.6, WALL, z0=0.0, bev=0.006))
+        parts[-1].location = (side * 0.92, 0.32, 0.012)
+        parts.append(box('pillar', 0.06, 0.09, 0.64, WALL, z0=0.0, bev=0.006))
         parts[-1].location = (side * 0.21, 0.32, 0.012)
     for side in (-1, 1):
         leaf_x = side * 0.091
