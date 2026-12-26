@@ -12,6 +12,8 @@ ap.add_argument('--scale', type=int, default=100)
 ap.add_argument('--samples', type=int, default=32)
 ap.add_argument('--out', default='out')
 ap.add_argument('--save', default='')
+ap.add_argument('--engine', default='cycles', choices=['cycles', 'eevee'])
+ap.add_argument('--gpu', action='store_true')      # Cycles on an Nvidia card (OptiX)
 a = ap.parse_args(argv)
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -380,6 +382,18 @@ C.denoising_input_passes = 'RGB_ALBEDO_NORMAL'; C.denoising_prefilter = 'ACCURAT
 C.caustics_reflective = C.caustics_refractive = False
 S.view_settings.view_transform = 'Standard'
 S.view_settings.exposure = 0.0
+
+if a.gpu:
+    pr = bpy.context.preferences.addons['cycles'].preferences
+    pr.compute_device_type = 'OPTIX'; pr.get_devices()
+    for d in pr.devices: d.use = d.type == 'OPTIX'
+    on = [d.name for d in pr.devices if d.use]
+    print('GPU devices:', on, flush=True)
+    if not on: raise SystemExit('no OptiX device, refusing to fall back to the CPU')
+    C.device = 'GPU'; C.denoising_use_gpu = True; R.use_persistent_data = True
+if a.engine == 'eevee':
+    R.engine = 'BLENDER_EEVEE_NEXT'
+    S.eevee.taa_render_samples = a.samples; S.eevee.use_raytracing = True
 
 if a.save: bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath(a.save))
 
