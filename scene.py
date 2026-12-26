@@ -17,9 +17,10 @@ a = ap.parse_args(argv)
 bpy.ops.wm.read_factory_settings(use_empty=True)
 S = bpy.context.scene
 S.render.fps = 24
-S.frame_start, S.frame_end = 1, 480
-CUT = 397                       # plinth set until 396, the gate from 397
-SHOTS = [(1, CUT - 1, 'cam_set'), (CUT, 480, 'cam_gate')]
+END = 400                       # the end card covers the picture from 16.6 s, see finish.sh
+S.frame_start, S.frame_end = 1, END
+CUT = 311                       # plinth set until 310, the gate from 311
+SHOTS = [(1, CUT - 1, 'cam_set'), (CUT, END, 'cam_gate')]
 
 # ---------------------------------------------------------------- helpers
 def lin(hexs):
@@ -50,7 +51,8 @@ def mesh_obj(name, bm, mat=None, smooth=True):
     return o
 
 def bevel(o, w, seg=6):
-    m = o.modifiers.new('bevel', 'BEVEL'); m.width, m.segments, m.limit_method = w, seg, 'NONE'
+    m = o.modifiers.new('bevel', 'BEVEL'); m.width, m.segments, m.limit_method = w, seg, 'ANGLE'
+    m.angle_limit = math.radians(30)
     m.harden_normals = True; return o
 
 def subsurf(o, lv=2):
@@ -115,11 +117,11 @@ def all_objects(root):
 
 # ---------------------------------------------------------------- palette
 PAPER   = clay('paper', '#efede8', 0.9)
-PLINTH  = clay('plinth', '#f8f6f2', 0.75)
+PLINTH  = clay('plinth', '#efd8ca', 0.75)
 CORAL   = clay('coral', '#e4643f', 0.5)
 CORAL_D = clay('coral_deep', '#c9532f', 0.55)
 WHITE   = clay('white', '#fbf8f3', 0.55)
-CREAM   = clay('sack', '#eee2c9', 0.8)
+CREAM   = clay('sack', '#e2cfa9', 0.8)
 AMBER   = clay('amber', '#d08c07', 0.5)
 OIL     = clay('oil', '#ecb23f', 0.28)
 SAGE    = clay('green', '#45982f', 0.5)
@@ -154,12 +156,11 @@ PZ = 0.035
 plinth = cyl('plinth', 0.34, 0.34, PZ, PLINTH, bev=0.008)
 RING_R, TUBE = 0.27, 0.011
 cu = bpy.data.curves.new('ring', 'CURVE'); cu.dimensions = '3D'
-sp = cu.splines.new('NURBS'); n = 64
-sp.points.add(n - 1)
-for i in range(n):
+sp = cu.splines.new('POLY'); n = 256      # open, ends meet under the bead, so it can draw itself
+sp.points.add(n)
+for i in range(n + 1):
     t = math.tau * i / n
     sp.points[i].co = (RING_R * math.cos(t), RING_R * math.sin(t), 0, 1)
-sp.use_cyclic_u = True; sp.use_endpoint_u = False; sp.order_u = 4; sp.resolution_u = 6
 cu.bevel_depth, cu.bevel_resolution, cu.use_fill_caps = TUBE, 10, True
 cu.bevel_factor_mapping_end = 'SPLINE'
 ring = link(bpy.data.objects.new('ring', cu)); ring.data.materials.append(CORAL)
@@ -170,8 +171,11 @@ fp = bead.constraints.new('FOLLOW_PATH'); fp.target = ring; fp.use_fixed_locatio
 for f, v in [(1, 0.0), (6, 0.0), (46, 1.0)]:
     key(cu, 'bevel_factor_end', f, v); fp.offset_factor = v; fp.keyframe_insert('offset_factor', frame=f)
 # second lap of the bead while the bag leaves (on the way); 1.0 and 0.0 are the same point
-for f, v in [(380, 1.0), (381, 0.0), (396, 1.0)]:
+for f, v in [(295, 1.0), (296, 0.0), (310, 1.0)]:
     fp.offset_factor = v; fp.keyframe_insert('offset_factor', frame=f)
+for fc in bead.animation_data.action.fcurves:
+    for kp in fc.keyframe_points:
+        if round(kp.co.x) == 295: kp.interpolation = 'CONSTANT'   # no blur across the wrap
 
 # --- the things in one basket (each is built at the origin and moved by its root)
 def food_bowl():
@@ -181,9 +185,9 @@ def food_bowl():
     return group('food', [body, lid, knob])
 
 def rice_sack():
-    s = subsurf(box('sack', 0.12, 0.08, 0.15, CREAM, bev=0.03, seg=3), 2)
-    band = subsurf(box('sack_band', 0.124, 0.084, 0.04, AMBER, z0=0.06, bev=0.012, seg=3), 1)
-    tie = cyl('sack_tie', 0.02, 0.012, 0.025, AMBER, z0=0.146, bev=0.004)
+    s = box('sack', 0.115, 0.075, 0.165, CREAM, bev=0.022, seg=6)
+    band = box('sack_band', 0.1165, 0.0765, 0.08, AMBER, z0=0.04, bev=0.022, seg=6)
+    tie = box('sack_seam', 0.09, 0.007, 0.02, CREAM, z0=0.16, bev=0.003)      # stitched top edge
     return group('rice', [s, band, tie])
 
 def oil_bottle():
@@ -200,9 +204,9 @@ def power_bank():
 
 items = {
     'food': (food_bowl(), (-0.17, -0.04), 0.0, 48),
-    'rice': (rice_sack(), (0.03, 0.15), 12.0, 150),
-    'oil':  (oil_bottle(), (0.17, -0.02), 0.0, 176),
-    'bank': (power_bank(), (-0.02, -0.17), 108.0, 250),
+    'rice': (rice_sack(), (0.03, 0.15), 12.0, 104),
+    'oil':  (oil_bottle(), (0.17, -0.02), 0.0, 128),
+    'bank': (power_bank(), (-0.02, -0.17), 108.0, 176),
 }
 
 def drop(root, f0, xy, rz, z_rest=PZ, height=0.62, fall=12, bounce=0.016):
@@ -219,6 +223,8 @@ def drop(root, f0, xy, rz, z_rest=PZ, height=0.62, fall=12, bounce=0.016):
 
 for name, (root, xy, rz, f0) in items.items():
     drop(root, f0, xy, rz)
+    for o in all_objects(root):                     # no shadow from things still waiting above
+        key(o, 'hide_render', 1, True); key(o, 'hide_render', f0 - 1, True); key(o, 'hide_render', f0, False)
 
 # --- the bag lands in the middle, everything hops in, the bag leaves
 def paper_bag():
@@ -232,7 +238,7 @@ def paper_bag():
     parts = [o]
     for side in (-1, 1):
         hc = bpy.data.curves.new('handle', 'CURVE'); hc.dimensions = '3D'
-        s2 = hc.splines.new('BEZIER'); s2.bezier_points.add(1)
+        s2 = hc.splines.new('BEZIER'); s2.bezier_points.add(1); s2.resolution_u = 48
         y = side * 0.05
         p0, p1 = s2.bezier_points
         p0.co, p0.handle_left, p0.handle_right = (-0.045, y, 0.21), (-0.045, y, 0.17), (-0.045, y, 0.30)
@@ -249,28 +255,36 @@ def paper_bag():
 
 BAG = paper_bag()
 BAG_TOP = PZ + 0.22
-drop(BAG, 310, (0, 0.0), 0.0, height=0.7)
+drop(BAG, 222, (0, 0.0), 0.0, height=0.7)
+key(BAG, 'rotation_euler', CUT - 1, (0, 0, 0))
+for o in all_objects(BAG):
+    key(o, 'hide_render', 1, True); key(o, 'hide_render', 221, True); key(o, 'hide_render', 222, False)
 
-def hop(root, f0, start, rz, n=14, apex=0.16):
-    """Arc from where it sits into the bag mouth, then gone (inside the bag)."""
-    sx, sy = start
+def smooth(x):
+    x = min(1.0, max(0.0, x)); return x * x * (3 - 2 * x)
+
+def hop(root, f0, start, rz, rz_end, n=16, peak=0.365, small=0.62):
+    """Up beside the bag, across above the handles, down to the bottom of the bag."""
+    sx, sy = start; z_end = PZ + 0.012
+    key(root, 'rotation_euler', f0, (0, 0, math.radians(rz)))
     for t in range(0, n + 1):
-        k = t / n
-        x, y = sx * (1 - k), sy * (1 - k) * 1.0 + 0.0 * k
-        z = PZ * (1 - k) + (BAG_TOP - 0.06) * k + apex * 4 * k * (1 - k)
-        key(root, 'location', f0 + t, (x, y, z))
-        s = 1 - 0.3 * k
-        key(root, 'scale', f0 + t, (s, s, s))
-    key(root, 'rotation_euler', f0 + n, (0, 0, math.radians(rz + 40)))
+        k = t / n; h = smooth((k - 0.22) / 0.48)
+        if k <= 0.5: z = PZ + (peak - PZ) * (1 - (1 - 2 * k) ** 2)
+        else: z = peak - (peak - z_end) * (2 * k - 1) ** 2
+        key(root, 'location', f0 + t, (sx * (1 - h), sy * (1 - h), z))
+        c = 1 - (1 - small) * h
+        key(root, 'scale', f0 + t, (c, c, c))
+    key(root, 'rotation_euler', f0 + 11, (0, 0, math.radians(rz_end)))
     for o in all_objects(root):
         key(o, 'hide_render', f0 + n, False); key(o, 'hide_render', f0 + n + 1, True)
 
+HOP_END = {'food': 0, 'rice': 0, 'oil': 0, 'bank': 90}
 for i, (name, (root, xy, rz, _)) in enumerate(items.items()):
-    key(root, 'scale', 334, (1, 1, 1))
-    hop(root, 336 + 9 * i, xy, rz)
+    key(root, 'scale', 249, (1, 1, 1))
+    hop(root, 250 + 9 * i, xy, rz, HOP_END[name])
 
 # bag lifts and leaves the frame upward
-for f, z in [(382, PZ), (385, PZ + 0.02), (396, PZ + 0.9)]:
+for f, z in [(296, PZ), (299, PZ + 0.02), (310, PZ + 0.9)]:
     key(BAG, 'location', f, (0, 0, z))
 
 SET1 = [plinth, ring, bead] + all_objects(BAG) + sum((all_objects(r) for r, *_ in items.values()), [])
@@ -304,20 +318,20 @@ def visible(objs, on_from, on_to):
     for o in objs:
         key(o, 'hide_render', 1, not (on_from <= 1 <= on_to))
         if on_from > 1: key(o, 'hide_render', on_from - 1, True); key(o, 'hide_render', on_from, False)
-        if on_to < 480: key(o, 'hide_render', on_to, False); key(o, 'hide_render', on_to + 1, True)
+        if on_to < END: key(o, 'hide_render', on_to, False); key(o, 'hide_render', on_to + 1, True)
 
 visible([plinth, ring, bead], 1, CUT - 1)
-visible(SET2, CUT, 480)
+visible(SET2, CUT, END)
 
 # the bag arrives at the gate after the cut
 for f, z in [(CUT, PZ + 0.9)]:
-    key(BAG, 'location', f, (0.0, 0.0, z))
-drop(BAG, CUT + 6, (-0.02, 0.06), -8.0, z_rest=0.012, height=0.7)
+    key(BAG, 'location', f, (-0.12, 0.05, z))
+drop(BAG, CUT + 2, (-0.12, 0.05), -8.0, z_rest=0.012, height=0.7)
 
 # ---------------------------------------------------------------- light and world
 wd = bpy.data.worlds.new('world'); S.world = wd; wd.use_nodes = True
 wd.node_tree.nodes['Background'].inputs['Color'].default_value = lin('#f3efe9')
-wd.node_tree.nodes['Background'].inputs['Strength'].default_value = 0.35
+wd.node_tree.nodes['Background'].inputs['Strength'].default_value = 0.5
 
 def area(name, size, loc, energy, color=(1, 1, 1), target=None):
     l = bpy.data.lights.new(name, 'AREA'); l.shape = 'SQUARE'; l.size = size; l.energy = energy
@@ -325,9 +339,10 @@ def area(name, size, loc, energy, color=(1, 1, 1), target=None):
     o = link(bpy.data.objects.new(name, l)); o.location = loc
     aim(o, target or CENTER); return o
 CENTER = empty('t_center', (0, 0, 0.08))
-area('key', 1.1, (-0.85, -0.65, 1.15), 210, (1.0, 0.95, 0.88))
-area('fill', 1.4, (1.0, -0.55, 0.45), 45, (0.96, 0.97, 1.0))
-area('rim', 0.7, (0.25, 0.95, 0.75), 70, (1.0, 0.93, 0.86))
+area('key', 1.1, (-0.85, -0.65, 1.15), 9, (1.0, 0.95, 0.88))
+area('fill', 1.4, (1.0, -0.55, 0.45), 4, (0.96, 0.97, 1.0))
+area('back', 2.4, (0, 0.2, 2.2), 10, (1.0, 0.98, 0.95), empty('t_back', (0, 1.45, 0.8)))   # evens the paper wall
+area('rim', 0.7, (0.25, 0.95, 0.75), 2.5, (1.0, 0.93, 0.86))
 
 # ---------------------------------------------------------------- cameras
 def camera(name, lens, fstop, focus):
@@ -336,15 +351,17 @@ def camera(name, lens, fstop, focus):
     return link(bpy.data.objects.new(name, cd))
 
 t_set = empty('t_set', (0, 0, 0.1))
-cam = camera('cam_set', 40, 5.6, t_set); aim(cam, t_set)
-for f in range(1, CUT, 6):
+cam = camera('cam_set', 40, 8, t_set); aim(cam, t_set)
+for f in range(1, CUT + 1, 2):
     k = (f - 1) / (CUT - 2)
     ang = math.radians(-112 + 40 * (k * k * (3 - 2 * k)))
-    r, h = 1.08 - 0.12 * k, 0.50 - 0.06 * k
+    w = smooth((f - 196) / 40)                      # ease back so the bag and the hops stay in frame
+    r, h = 1.08 + 0.22 * w, 0.50
+    key(t_set, 'location', f, (0, 0, 0.1 + 0.09 * w))
     key(cam, 'location', f, (r * math.cos(ang), r * math.sin(ang), h))
 t_gate = empty('t_gate', (0, 0.12, 0.12))
-camg = camera('cam_gate', 40, 5.6, t_gate); aim(camg, t_gate)
-key(camg, 'location', CUT, (0.42, -0.98, 0.22)); key(camg, 'location', 480, (0.30, -0.86, 0.20))
+camg = camera('cam_gate', 40, 8, t_gate); aim(camg, t_gate)
+key(camg, 'location', CUT, (0.42, -0.98, 0.22)); key(camg, 'location', END, (0.30, -0.86, 0.20))
 
 for f0, f1, c in SHOTS:
     S.timeline_markers.new(c, frame=f0).camera = bpy.data.objects[c]

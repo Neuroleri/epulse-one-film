@@ -6,9 +6,10 @@ on:
   workflow_dispatch:
     inputs:
       mode:     { description: "stills or film", default: "stills" }
-      frames:   { description: "stills: comma list of frames", default: "24,80,200,280,330,350,388,430" }
+      frames:   { description: "stills: comma list of frames", default: "24,60,150,200,240,255,259,264,284,304,318,380" }
       samples:  { description: "Cycles samples", default: "32" }
-      chunk:    { description: "film: frames per job", default: "24" }
+      scale:    { description: "percent of 1080p; under 100, stills share one job", default: "100" }
+      chunk:    { description: "film: frames per job", default: "20" }
 
 permissions:
   contents: write
@@ -25,7 +26,9 @@ jobs:
       - id: m
         run: |
           if [ "${{ inputs.mode }}" = "film" ]; then
-            python3 -c "import json;c=int('${{ inputs.chunk }}');print('matrix='+json.dumps({'spec':['%d-%d'%(s,min(s+c-1,480)) for s in range(1,481,c)]}))" >> $GITHUB_OUTPUT
+            python3 -c "import json;c=int('${{ inputs.chunk }}');print('matrix='+json.dumps({'spec':['%d-%d'%(s,min(s+c-1,400)) for s in range(1,401,c)]}))" >> $GITHUB_OUTPUT
+          elif [ "${{ inputs.scale }}" != "100" ]; then
+            echo 'matrix={"spec":["${{ inputs.frames }}"]}' >> $GITHUB_OUTPUT
           else
             python3 -c "import json;print('matrix='+json.dumps({'spec':'${{ inputs.frames }}'.split(',')}))" >> $GITHUB_OUTPUT
           fi
@@ -53,7 +56,7 @@ jobs:
           nproc
       - name: render ${{ matrix.spec }}
         run: |
-          blender/blender -b -noaudio -P scene.py -- --frames "${{ matrix.spec }}" --samples "${{ inputs.samples }}" --out out 2>&1 | grep -E "RENDERED|Error|error|Traceback|line " || true
+          blender/blender -b -noaudio -P scene.py -- --frames "${{ matrix.spec }}" --samples "${{ inputs.samples }}" --scale "${{ inputs.scale }}" --out out 2>&1 | grep -E "RENDERED|Error|error|Traceback|line " || true
           ls out | head -50
           test -n "$(ls out)"
       - name: pack
@@ -62,7 +65,8 @@ jobs:
           if [ "${{ inputs.mode }}" = "film" ]; then
             first=$(ls out | head -1 | sed 's/f0*\([0-9]*\).png/\1/')
             ffmpeg -y -loglevel error -framerate 24 -start_number "$first" -i out/f%04d.png \
-              -c:v libx264 -preset slow -crf 9 -pix_fmt yuv444p -r 24 "pack/seg-$(printf %04d $first).mp4"
+              -vf "scale=out_color_matrix=bt709:out_range=tv,format=yuv444p" -c:v libx264 -preset slow -crf 9 \
+              -color_primaries bt709 -color_trc bt709 -colorspace bt709 -r 24 "pack/seg-$(printf %04d $first).mp4"
           else
             for f in out/*.png; do ffmpeg -y -loglevel error -i "$f" -q:v 2 "pack/$(basename "${f%.png}").jpg"; done
           fi
